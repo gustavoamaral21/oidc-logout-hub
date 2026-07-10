@@ -1,0 +1,56 @@
+name: oidc-logout-hub
+
+# End-to-end demo:
+#   * two demo apps (spokes) hold in-memory sessions
+#   * the hub fans a logout out to both over a signed back channel
+#   * the `demo` runner logs a user in, triggers one logout, and shows both
+#     sessions dropping to active:false
+x-secret: &secret "demo-shared-secret-change-me"
+
+services:
+  app-a:
+    build: ..
+    entrypoint: ["app"]
+    environment:
+      APP_NAME: app-a
+      APP_ADDR: ":9000"
+      APP_SECRET: *secret
+    ports: ["9001:9000"]
+
+  app-b:
+    build: ..
+    entrypoint: ["app"]
+    environment:
+      APP_NAME: app-b
+      APP_ADDR: ":9000"
+      APP_SECRET: *secret
+    ports: ["9002:9000"]
+
+  hub:
+    build: ..
+    depends_on: [app-a, app-b]
+    environment:
+      HUB_ADDR: ":8080"
+      HUB_SECRET: *secret
+      HUB_SPOKES: "app-a=http://app-a:9000/backchannel-logout,app-b=http://app-b:9000/backchannel-logout"
+    ports: ["8080:8080"]
+
+  demo:
+    image: alpine:3.20
+    depends_on: [hub, app-a, app-b]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        apk add --no-cache curl >/dev/null && sleep 3
+        echo "== log 'alice' into both apps =="
+        curl -s -X POST "http://app-a:9000/login?subject=alice"; echo
+        curl -s -X POST "http://app-b:9000/login?subject=alice"; echo
+        echo "== sessions BEFORE logout =="
+        curl -s "http://app-a:9000/session?subject=alice"; echo
+        curl -s "http://app-b:9000/session?subject=alice"; echo
+        echo "== trigger single logout via the hub =="
+        curl -s -X POST "http://hub:8080/v1/logout" -H 'Content-Type: application/json' -d '{"subject":"alice","reason":"demo"}'; echo
+        sleep 1
+        echo "== sessions AFTER logout (both should be active:false) =="
+        curl -s "http://app-a:9000/session?subject=alice"; echo
+        curl -s "http://app-b:9000/session?subject=alice"; echo
